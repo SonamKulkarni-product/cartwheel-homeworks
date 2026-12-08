@@ -94,6 +94,50 @@ Successful results contain `ok: true` and the result fields. Expected failures c
 
 Tools returning policy-derived facts, such as refund processing times, must include the relevant policy identifiers.
 
+### Student-added refund status tool
+
+`get_refund_status(order_id)` is read-only and uses the AUTH-1 order-view
+scope. It returns `order_id`, `refunds`, and `count`; each refund includes
+`refund_id`, `amount_usd`, recorded `status`, and `created_at`, newest first.
+An authorized order without refunds returns an empty list. Unknown orders
+return `not_found`; inaccessible orders return `permission_denied` before
+refund records are read. `bank_settlement_status` is `unknown`: approval
+does not establish that money reached the customer's bank.
+
+### Student-added shopper refund list
+
+`list_my_refunds()` is a read-only tool for shoppers asking about refunds
+without identifying an order. It accepts no model-supplied user or order
+identifier; the application supplies the authenticated context.
+
+- **REFUND-LIST-1.** Only shopper callers may use this tool. Merchant and
+  support callers receive `permission_denied`. The database query filters
+  orders by the authenticated shopper's `user_id` before returning records.
+- **REFUND-LIST-2.** Return recorded refunds, not merely refund-eligible
+  orders. Join refunds with orders and products. Each result contains
+  `refund_id`, `order_id`, `product_name`, `amount_usd`, recorded `status`,
+  and `created_at`. Sort by `created_at` descending, then refund ID
+  descending to break ties.
+- **REFUND-LIST-3.** Return up to 10 recent refunds, `count` (records
+  returned), `total_count` (all matching refunds), and `has_more` (whether
+  more matching records exist). No refunds is a successful empty list with
+  both counts zero and `has_more: false`.
+- **REFUND-LIST-4.** Return `bank_settlement_status: unknown`. Recorded
+  approval does not establish bank settlement or a payment arrival date.
+  Looking up refunds must not change orders or refund records.
+- **REFUND-LIST-5.** For a general refund-status question, use this tool
+  before asking for an order number. If there is exactly one matching
+  refund overall, identify the product and refund amount and explain its
+  status. If several exist, summarize the matches or ask which one the
+  shopper means; do not guess. If none exist, say no recorded refund was
+  found and offer to locate the order. When showing a partial list, state
+  the displayed and total counts and explain that more records exist.
+  Explain `queued_for_approval` as waiting for human approval and
+  `auto_approved` as automatically approved. Other statuses must be
+  explained according to their recorded meaning, without inventing progress.
+
+`get_refund_status(order_id)` remains the lookup for a specific order.
+
 ## 5. Escalation policy
 
 The following cases always go to a human:

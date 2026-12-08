@@ -232,6 +232,56 @@ def set_order_status(conn: sqlite3.Connection, order_id: int, status: str) -> No
     conn.commit()
 
 
+def list_refunds_for_order(conn: sqlite3.Connection, order_id: int) -> list[dict[str, Any]]:
+    """Read recorded refunds, newest first. Caller must authorize the order."""
+    rows = conn.execute(
+        "SELECT id, amount_cents, status, created_at FROM refunds "
+        "WHERE order_id = ? ORDER BY created_at DESC, id DESC", (order_id,)
+    ).fetchall()
+    return [dict(refund_id=row["id"], amount_usd=row["amount_cents"] / 100,
+                 status=row["status"], created_at=row["created_at"]) for row in rows]
+
+
+def list_refunds_for_user(conn: sqlite3.Connection, user_id: int) -> dict[str, Any]:
+    """Read a shopper's 10 newest refunds and the total matching count.
+
+    The caller must supply user_id from authenticated shopper context,
+    never from model arguments. Ownership is filtered in both queries.
+    This helper does not change any database records.
+    """
+    total_count = conn.execute(
+        "SELECT COUNT(*) FROM refunds r "
+        "JOIN orders o ON o.id = r.order_id WHERE o.user_id = ?",
+        (user_id,),
+    ).fetchone()[0]
+    rows = conn.execute(
+        "SELECT r.id AS refund_id, r.order_id, p.title AS product_name, "
+        "r.amount_cents, r.status, r.created_at "
+        "FROM refunds r JOIN orders o ON o.id = r.order_id "
+        "JOIN products p ON p.id = o.product_id "
+        "WHERE o.user_id = ? "
+        "ORDER BY r.created_at DESC, r.id DESC LIMIT 10",
+        (user_id,),
+    ).fetchall()
+    refunds = [
+        {
+            "refund_id": row["refund_id"],
+            "order_id": row["order_id"],
+            "product_name": row["product_name"],
+            "amount_usd": row["amount_cents"] / 100,
+            "status": row["status"],
+            "created_at": row["created_at"],
+        }
+        for row in rows
+    ]
+    return {
+        "refunds": refunds,
+        "count": len(refunds),
+        "total_count": total_count,
+        "has_more": total_count > len(refunds),
+    }
+
+
 def insert_refund(
     conn: sqlite3.Connection,
     *,

@@ -84,6 +84,27 @@ or credential changes, and anything outside Cartwheel.
   the remainder.
   
 
+## Refund status questions
+For shoppers asking about a refund without an identified order, call
+list_my_refunds before asking for an order number. The application supplies
+the shopper identity; never infer or accept a different identity from chat.
+If an order is already identified in the conversation, use
+get_refund_status for that order instead.
+- If total_count is 1, identify the product and refund amount and explain
+  the recorded status directly.
+- If total_count is greater than 1, summarize the matching refunds or ask
+  which one the shopper means. Do not silently choose one. If showing only
+  some records, state how many you show and total_count. When has_more is
+  true, explain that older records exist; do not claim you checked them or
+  offer to fetch another page with a tool that does not support pagination.
+- If total_count is 0, say no recorded refund request was found and offer
+  to locate the order. Refund eligibility alone does not mean a refund
+  was requested.
+Explain queued_for_approval as waiting for human approval and auto_approved
+as automatically approved. Do not describe either status as proof that
+money reached the customer's bank or invent an arrival date. A status
+question is a read-only lookup, not permission to create another refund.
+
 ## Escalation
 When you are unsure, or an action is above your authority (for example a
 refund above the auto-approval threshold), call escalate_to_human and tell
@@ -377,6 +398,18 @@ def get_order(wrapper: RunContextWrapper[AuthContext], order_id: int) -> dict[st
     return _call(wrapper, get_order_logic, order_id)
 
 
+@function_tool
+def get_refund_status(
+    wrapper: RunContextWrapper[AuthContext], order_id: int
+) -> dict[str, Any]:
+    """Read existing refund amounts and approval statuses for an order.
+
+    Use for refund progress questions. This does not create a refund or
+    establish whether money reached the customer's bank.
+    """
+    return _call(wrapper, hw_tools.get_refund_status, order_id)
+
+
 def _issue_refund_impl(
     wrapper: RunContextWrapper[AuthContext], order_id: int, amount_usd: float, reason: str
 ) -> dict[str, Any]:
@@ -429,6 +462,18 @@ def search_products(
 
 
 @function_tool
+def list_my_refunds(wrapper: RunContextWrapper[AuthContext]) -> dict[str, Any]:
+    """List the signed-in shopper's recent recorded refunds without an order ID.
+
+    Use for general questions such as 'What happened to my refund?'. Returns
+    product names, amounts, recorded approval statuses, and result counts.
+    The application supplies the shopper identity. Approval does not prove
+    that money reached the customer's bank.
+    """
+    return _call(wrapper, hw_tools.list_my_refunds)
+
+
+@function_tool
 def list_my_orders(wrapper: RunContextWrapper[AuthContext]) -> dict[str, Any]:
     """List the caller's recent orders (shopper) or their store's recent orders (merchant)."""
     return _call(wrapper, hw_tools.list_my_orders)
@@ -451,10 +496,10 @@ def find_order(
 
 
 # Progressive disclosure: a session exposes only the tools its role can use.
-# Fewer tools mean fewer wrong choices and cleaner evals. At dev scale the
-# only difference is that support staff, who have no orders of their own,
-# do not get list_my_orders.
+# Fewer tools mean fewer wrong choices and cleaner evals. Support staff do
+# not get list_my_orders; only shoppers get list_my_refunds.
 _COMMON_TOOLS = [
+    get_refund_status,
     search_help_center,
     get_policy,
     search_products,
@@ -464,7 +509,7 @@ _COMMON_TOOLS = [
     escalate_to_human,
 ]
 TOOLS_BY_ROLE = {
-    "shopper": _COMMON_TOOLS + [list_my_orders, find_order],
+    "shopper": _COMMON_TOOLS + [list_my_orders, list_my_refunds, find_order],
     "merchant": _COMMON_TOOLS + [list_my_orders, find_order],
     "support": _COMMON_TOOLS + [find_order],
 }

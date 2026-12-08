@@ -21,9 +21,44 @@ from __future__ import annotations
 from typing import Any
 
 from agent import db
-from agent.auth import AuthContext, can_cancel_order, permission_denied
+from agent.auth import AuthContext, can_cancel_order, can_view_order, permission_denied
 from agent.helpcenter import load_policy_docs
 from agent.killswitch import kill_switch
+
+def get_refund_status(ctx: AuthContext, order_id: int) -> dict[str, Any]:
+    """Read all recorded refunds for an authorized order. Risk tier: read.
+
+    Shoppers may read their own orders, merchants their store's orders, and
+    support any order. An existing order without refunds returns an empty
+    list. Unknown orders return not_found; inaccessible orders return
+    permission_denied before any refund lookup. Recorded approval status
+    does not establish bank settlement or a payment arrival date.
+    """
+    with db.connection() as conn:
+        order = db.get_order(conn, order_id)
+        if order is None:
+            return {"ok": False, "error": "not_found", "reason": f"no order #{order_id}"}
+        if not can_view_order(ctx, order.user_id, order.store_id):
+            return permission_denied("You may not view refunds for this order.")
+        refunds = db.list_refunds_for_order(conn, order_id)
+        return {"ok": True, "order_id": order_id, "refunds": refunds,
+                "count": len(refunds), "bank_settlement_status": "unknown"}
+
+
+def list_my_refunds(ctx: AuthContext) -> dict[str, Any]:
+    """Read the authenticated shopper's recent refunds. Risk tier: read.
+
+    No order number or model-supplied user identity is required. Reject
+    non-shopper callers before database access. Return up to 10 refunds,
+    returned and total counts, and whether more records exist. An empty
+    list is successful. Approval status does not establish bank settlement.
+    """
+    if ctx.role != "shopper" or ctx.user_id is None:
+        return permission_denied("A signed-in shopper is required to list their refunds.")
+    with db.connection() as conn:
+        result = db.list_refunds_for_user(conn, ctx.user_id)
+    return {"ok": True, **result, "bank_settlement_status": "unknown"}
+
 
 MAX_SEARCH_LIMIT = 25
 DEFAULT_ORDER_LIMIT = 20
