@@ -240,3 +240,68 @@ def test_message_returns_reply_and_records_root_span(world, tmp_path, monkeypatc
     finally:
         client.close()
         provider.shutdown()
+def test_content_capture_off_omits_message_text_but_preserves_metadata(world, tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    from fastapi.testclient import TestClient
+    from server import app as server_app
+
+    monkeypatch.setattr(server_app, "_SESSIONS", {})
+    monkeypatch.setattr(server_app, "SESSIONS_DB", tmp_path / "sessions.db")
+    monkeypatch.setenv("TRACELOOP_TRACE_CONTENT", "false")
+    created = server_app.create_session(server_app.SessionCreate(user_id=1, role="shopper"))
+    session_id = created["session_id"]
+    stored_ctx, stored_session = server_app._SESSIONS[session_id]
+    provider = TracerProvider()
+    exporter = InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(server_app, "_tracer", provider.get_tracer("hw2-content-off-test"))
+    agent = object()
+    message = "Private request: where is order 4127?"
+    reply = "Private reply: your order was delivered."
+    executions = []
+
+    def fake_build_agent(ctx, model=None):
+        assert ctx is stored_ctx
+        return agent
+
+    async def fake_run(actual_agent, actual_message, *, session, context, max_turns):
+        assert actual_agent is agent
+        assert session is stored_session
+        assert context is stored_ctx
+        executions.append(actual_message)
+        return SimpleNamespace(final_output=reply)
+
+    monkeypatch.setattr(server_app, "build_agent", fake_build_agent)
+    monkeypatch.setattr(server_app.Runner, "run", fake_run)
+    client = TestClient(server_app.app)
+    try:
+        response = client.post(
+            f"/sessions/{session_id}/messages",
+            headers={"Authorization": f"Bearer {created['token']}"},
+            json={"message": message},
+        )
+        version = server_app.prompt_version()
+        assert response.status_code == 200
+        assert response.json() == {
+            "session_id": session_id, "reply": reply, "prompt_version": version,
+        }
+        assert executions == [message]
+        spans = exporter.get_finished_spans()
+        assert len(spans) == 1
+        root = spans[0]
+        assert root.name == "cartwheel.session_message"
+        assert root.parent is None
+        attributes = dict(root.attributes)
+        assert attributes["cartwheel.session_id"] == session_id
+        assert attributes["cartwheel.user_role"] == "shopper"
+        assert attributes["cartwheel.user_id"] == "1"
+        assert attributes["cartwheel.prompt_version"] == version
+        assert "gen_ai.input.messages" not in attributes
+        assert "gen_ai.output.messages" not in attributes
+        assert message not in json.dumps(attributes)
+        assert reply not in json.dumps(attributes)
+    finally:
+        client.close()
+        provider.shutdown()
