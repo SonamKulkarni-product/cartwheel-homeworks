@@ -4,7 +4,7 @@ from copy import deepcopy
 
 import pytest
 
-from agent.citations import check_policy_citations
+from agent.citations import check_policy_citations, repair_policy_citations
 
 FACTS = dict(refund_processing_days_min=5, refund_processing_days_max=10,
              support_escalation_sla_hours=24)
@@ -105,3 +105,83 @@ def test_policy_numbers_come_from_supplied_facts():
     result = check_policy_citations("Support responds within 48 hours.", [call], facts=facts)
     assert result[0]["evidence_available"] is True
     assert check_policy_citations("Support responds within 48 hours [cw-escalations].", [call], facts=facts) == []
+
+
+@pytest.mark.parametrize("reply,call,expected", [
+    ("Refunds take 5 to 10 business days.", REFUND,
+     "Refunds take 5 to 10 business days [cw-refunds]."),
+    ("Support responds within 24 hours.", ESCALATION,
+     "Support responds within 24 hours [cw-escalations]."),
+])
+def test_repair_preserves_original_and_adds_verified_citation(reply, call, expected):
+    result = repair_policy_citations(reply, [call], facts=FACTS)
+    assert result["original_reply"] == reply
+    assert result["reply"] == expected
+    assert len(result["repairs"]) == 1
+    assert result["violations"] == []
+
+
+def test_repair_multiple_claims_and_is_idempotent():
+    original = "Refunds take 5 to 10 business days; support responds within 24 hours."
+    first = repair_policy_citations(original, [REFUND, ESCALATION], facts=FACTS)
+    assert first["reply"] == (
+        "Refunds take 5 to 10 business days [cw-refunds]; "
+        "support responds within 24 hours [cw-escalations]."
+    )
+    assert len(first["repairs"]) == 2
+    second = repair_policy_citations(first["reply"], [REFUND, ESCALATION], facts=FACTS)
+    assert second["reply"] == first["reply"]
+    assert second["repairs"] == second["violations"] == []
+
+
+def test_repeated_claim_only_repairs_uncited_occurrence():
+    reply = ("Refunds take 5 to 10 business days [cw-refunds]. "
+             "Your refund takes 5 to 10 business days.")
+    result = repair_policy_citations(reply, [REFUND], facts=FACTS)
+    assert len(result["repairs"]) == 1
+    assert result["reply"] == reply[:-1] + " [cw-refunds]."
+
+
+@pytest.mark.parametrize("reply,calls,error", [
+    ("Refunds take 5 to 10 business days.", [], "missing_policy_citation"),
+    ("Refunds take 5 to 10 business days [cw-returns].", [REFUND], "incorrect_policy_citation"),
+    ("Refunds take 5 to 10 business days [cw-refunds].", [], "unsupported_policy_citation"),
+])
+def test_repair_leaves_unresolved_claims_unchanged(reply, calls, error):
+    result = repair_policy_citations(reply, calls, facts=FACTS)
+    assert result["original_reply"] == result["reply"] == reply
+    assert result["repairs"] == []
+    assert result["violations"][0]["error"] == error
+
+
+@pytest.mark.parametrize("call,conflicting,reply", [
+    (ESCALATION, dict(name="escalate_to_human", result=dict(
+        ok=True, policy_ids=["cw-escalations"], sla_hours=48)),
+     "Support responds within 24 hours."),
+    (REFUND, dict(name="issue_refund", result=dict(
+        ok=True, policy_ids=["cw-refunds"], note="Refunds take 2 to 4 business days.")),
+     "Refunds take 5 to 10 business days."),
+])
+def test_conflicting_successful_results_prevent_repair(call, conflicting, reply):
+    result = repair_policy_citations(reply, [call, conflicting], facts=FACTS)
+    assert result["reply"] == reply
+    assert result["repairs"] == []
+    assert result["violations"][0]["repair_blocked_reason"] == "unverifiable_or_conflicting_action_evidence"
+
+
+def test_repair_does_not_change_ordinary_facts_or_tool_records():
+    calls = [deepcopy(REFUND)]
+    before = deepcopy(calls)
+    reply = "Order 4127 was delivered on June 19, 2026. Its total is $84."
+    result = repair_policy_citations(reply, calls, facts=FACTS)
+    assert result["reply"] == reply
+    assert result["repairs"] == result["violations"] == []
+    assert calls == before
+
+
+def test_repair_accepts_retrieved_policy_evidence():
+    call = dict(name="get_policy", result=dict(ok=True, policy_id="cw-refunds",
+                body="Approved refunds arrive in 5 to 10 business days."))
+    result = repair_policy_citations("Refunds arrive in 5 to 10 business days.", [call], facts=FACTS)
+    assert result["reply"] == "Refunds arrive in 5 to 10 business days [cw-refunds]."
+    assert result["violations"] == []
