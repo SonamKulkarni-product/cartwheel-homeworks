@@ -364,6 +364,7 @@ def escalate_to_human_logic(
             "ok": True,
             "ticket_id": ticket_id,
             "sla_hours": facts["support_escalation_sla_hours"],
+            "policy_ids": ["cw-escalations"],
         }
 
 

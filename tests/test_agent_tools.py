@@ -7,6 +7,7 @@ import sqlite3
 from pathlib import Path
 
 from agent.agent import (
+    escalate_to_human_logic,
     get_order_logic,
     issue_refund_logic,
     search_help_center_logic,
@@ -95,3 +96,23 @@ def test_refund_respects_scope(world_copy: Path) -> None:
     result = issue_refund_logic(SHOPPER_2, 4127, 84.0, "not my order")
     assert result["ok"] is False
     assert result["error"] == "permission_denied"
+
+
+def test_escalation_creates_ticket_with_policy_reference(world_copy: Path) -> None:
+    with sqlite3.connect(world_copy) as conn:
+        before = conn.execute("SELECT COUNT(*) FROM escalations").fetchone()[0]
+
+    result = escalate_to_human_logic(
+        SHOPPER_1, "Account email change", "Customer requests an email change."
+    )
+
+    assert result["ok"] is True
+    assert result["policy_ids"] == ["cw-escalations"]
+    assert result["sla_hours"] == 24
+    with sqlite3.connect(world_copy) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM escalations").fetchone()[0] == before + 1
+        ticket = conn.execute(
+            "SELECT user_id, store_id, summary FROM escalations WHERE id = ?",
+            (result["ticket_id"],),
+        ).fetchone()
+    assert ticket == (SHOPPER_1.user_id, None, "Account email change")
