@@ -132,6 +132,41 @@ def test_session_creation_rejects_invalid_identity(
     assert not session_database.exists()
 
 
+def test_token_for_one_session_cannot_authorize_another(world, tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from server import app as server_app
+
+    monkeypatch.setattr(server_app, "_SESSIONS", {})
+    monkeypatch.setattr(server_app, "SESSIONS_DB", tmp_path / "sessions.db")
+    # Even the same authenticated user cannot swap tokens across sessions.
+    first = server_app.create_session(server_app.SessionCreate(user_id=1, role="shopper"))
+    second = server_app.create_session(server_app.SessionCreate(user_id=1, role="shopper"))
+    assert first["session_id"] != second["session_id"]
+    assert server_app.verify_token(first["token"])["session_id"] == first["session_id"]
+
+    def must_not_build_agent(*args, **kwargs):
+        raise AssertionError("Authorization must precede agent construction")
+
+    async def must_not_run_agent(*args, **kwargs):
+        raise AssertionError("A cross-session token must never execute the agent")
+
+    monkeypatch.setattr(server_app, "build_agent", must_not_build_agent)
+    monkeypatch.setattr(server_app.Runner, "run", must_not_run_agent)
+    client = TestClient(server_app.app)
+    try:
+        response = client.post(
+            f"/sessions/{second['session_id']}/messages",
+            headers={"Authorization": f"Bearer {first['token']}"},
+            json={"message": "Show my recent orders."},
+        )
+    finally:
+        client.close()
+
+    assert response.status_code == 403
+    assert response.json() == {"detail": "token is for another session"}
+    assert len(server_app._SESSIONS) == 2
+
+
 def test_message_returns_reply_and_records_root_span(world, tmp_path, monkeypatch):
     import json
     from types import SimpleNamespace
