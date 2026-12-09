@@ -10,6 +10,17 @@ tests can import it directly.
 from __future__ import annotations
 
 from datetime import date
+from typing import TypedDict
+
+
+class RefundEligibilityExplanation(TypedDict):
+    eligible: bool
+    reason_code: str
+    status: str
+    delivered_at: str | None
+    as_of: str
+    days_since_delivery: int | None
+    return_window_days: int
 
 
 def effective_return_window_days(
@@ -47,12 +58,50 @@ def is_refund_eligible(
     The window counts from the delivery date, not the purchase date
     (facts.yaml `return_window_days`).
     """
-    if status != "delivered":
-        return False
-    if delivered_at is None:
-        return False
-    age_days = (as_of - delivered_at).days
-    return 0 <= age_days <= return_window_days
+    return explain_refund_eligibility(
+        status=status,
+        delivered_at=delivered_at,
+        as_of=as_of,
+        return_window_days=return_window_days,
+    )["eligible"]
+
+
+def explain_refund_eligibility(
+    *,
+    status: str,
+    delivered_at: date | None,
+    as_of: date,
+    return_window_days: int,
+) -> RefundEligibilityExplanation:
+    """Explain the same eligibility rules used by is_refund_eligible.
+
+    Callers supply the reference date and effective return window; this
+    helper does not read the clock, database, or policy documents. Conditions
+    are checked in the same order as the original eligibility oracle. This
+    calculation does not inspect or overwrite a stored eligibility flag.
+    """
+    age_days = (as_of - delivered_at).days if delivered_at is not None else None
+    if status == "refunded":
+        reason_code = "already_refunded"
+    elif status != "delivered":
+        reason_code = "status_not_delivered"
+    elif age_days is None:
+        reason_code = "missing_delivery_date"
+    elif age_days < 0:
+        reason_code = "delivery_in_future"
+    elif age_days > return_window_days:
+        reason_code = "return_window_expired"
+    else:
+        reason_code = "eligible"
+    return {
+        "eligible": reason_code == "eligible",
+        "reason_code": reason_code,
+        "status": status,
+        "delivered_at": delivered_at.isoformat() if delivered_at is not None else None,
+        "as_of": as_of.isoformat(),
+        "days_since_delivery": age_days,
+        "return_window_days": return_window_days,
+    }
 
 
 def refund_needs_approval(amount_usd: float, threshold_usd: float) -> bool:
