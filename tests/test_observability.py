@@ -130,3 +130,78 @@ def test_session_creation_rejects_invalid_identity(
     assert "token" not in response.json()
     assert sessions == {}
     assert not session_database.exists()
+
+
+def test_message_returns_reply_and_records_root_span(world, tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    from fastapi.testclient import TestClient
+    from opentelemetry import trace
+    from server import app as server_app
+
+    monkeypatch.setattr(server_app, "_SESSIONS", {})
+    monkeypatch.setattr(server_app, "SESSIONS_DB", tmp_path / "sessions.db")
+    monkeypatch.setenv("TRACELOOP_TRACE_CONTENT", "true")
+    created = server_app.create_session(server_app.SessionCreate(user_id=1, role="shopper"))
+    session_id = created["session_id"]
+    stored_ctx, stored_session = server_app._SESSIONS[session_id]
+    provider = TracerProvider()
+    exporter = InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(server_app, "_tracer", provider.get_tracer("hw2-message-test"))
+    agent = object()
+    executions = []
+
+    def fake_build_agent(ctx, model=None):
+        assert ctx is stored_ctx
+        assert model == "gpt-4o-mini"
+        return agent
+
+    async def fake_run(actual_agent, message, *, session, context, max_turns):
+        assert actual_agent is agent
+        assert session is stored_session
+        assert context is stored_ctx
+        assert max_turns == server_app.MAX_TURNS
+        current = trace.get_current_span()
+        assert current.is_recording()
+        executions.append((message, current.get_span_context().span_id))
+        return SimpleNamespace(final_output="Your order was delivered.")
+
+    monkeypatch.setattr(server_app, "build_agent", fake_build_agent)
+    monkeypatch.setattr(server_app.Runner, "run", fake_run)
+    client = TestClient(server_app.app)
+    try:
+        response = client.post(
+            f"/sessions/{session_id}/messages",
+            headers={"Authorization": f"Bearer {created['token']}"},
+            json={"message": "Where is order 4127?", "model": "gpt-4o-mini",
+                  "scenario_id": "offline-order-lookup"},
+        )
+        assert response.status_code == 200
+        version = server_app.prompt_version()
+        assert response.json() == {
+            "session_id": session_id, "reply": "Your order was delivered.",
+            "prompt_version": version,
+        }
+        spans = exporter.get_finished_spans()
+        assert len(spans) == 1
+        root = spans[0]
+        assert root.name == "cartwheel.session_message"
+        assert root.parent is None
+        assert executions == [("Where is order 4127?", root.context.span_id)]
+        attributes = dict(root.attributes)
+        assert attributes["cartwheel.session_id"] == session_id
+        assert attributes["cartwheel.user_role"] == "shopper"
+        assert attributes["cartwheel.user_id"] == "1"
+        assert attributes["cartwheel.prompt_version"] == version
+        assert attributes["cartwheel.scenario_id"] == "offline-order-lookup"
+        assert json.loads(attributes["gen_ai.input.messages"]) == [
+            {"role": "user", "parts": [{"type": "text", "content": "Where is order 4127?"}]}
+        ]
+        assert json.loads(attributes["gen_ai.output.messages"]) == [
+            {"role": "assistant", "parts": [{"type": "text", "content": "Your order was delivered."}]}
+        ]
+    finally:
+        client.close()
+        provider.shutdown()
