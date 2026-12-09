@@ -94,3 +94,39 @@ def test_recorder_does_nothing_when_span_is_not_recording(monkeypatch):
     monkeypatch.setattr(instrument.trace, "get_current_span", lambda: INVALID_SPAN)
     monkeypatch.setattr(instrument, "_set_permission_denied_attributes", unexpected_permission_recording)
     record_tool_result(AuthContext(1, "shopper"), {"ok": True})
+
+
+@pytest.mark.parametrize("request_body,expected_status", [
+    ({"user_id": 1, "role": "admin"}, 400),
+    ({"user_id": 99999999, "role": "shopper"}, 404),
+    ({"user_id": 1, "role": "support"}, 403),
+])
+def test_session_creation_rejects_invalid_identity(
+    world, tmp_path, monkeypatch, request_body, expected_status
+):
+    from fastapi.testclient import TestClient
+    from server import app as server_app
+
+    sessions = {}
+    session_database = tmp_path / "sessions.db"
+    monkeypatch.setattr(server_app, "_SESSIONS", sessions)
+    monkeypatch.setattr(server_app, "SESSIONS_DB", session_database)
+
+    def must_not_create_session_or_token(*args, **kwargs):
+        raise AssertionError("Rejected identities must not receive sessions or tokens")
+
+    monkeypatch.setattr(server_app, "SQLiteSession", must_not_create_session_or_token)
+    monkeypatch.setattr(server_app, "create_token", must_not_create_session_or_token)
+    # Without a context manager, TestClient does not run the server lifespan
+    # or initialize Langfuse. Requests still exercise the real HTTP route.
+    client = TestClient(server_app.app)
+    try:
+        response = client.post("/sessions", json=request_body)
+    finally:
+        client.close()
+
+    assert response.status_code == expected_status
+    assert "detail" in response.json()
+    assert "token" not in response.json()
+    assert sessions == {}
+    assert not session_database.exists()
