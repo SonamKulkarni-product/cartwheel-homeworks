@@ -54,6 +54,7 @@ def test_refund_below_threshold_auto_approves(world_copy: Path) -> None:
     result = issue_refund_logic(SHOPPER_1, 4127, 84.0, "arrived chipped")
     assert result["ok"] is True
     assert result["status"] == "auto_approved"
+    assert result["policy_ids"] == ["cw-refunds"]
     conn = sqlite3.connect(world_copy)
     try:
         status = conn.execute("SELECT status FROM orders WHERE id = 4127").fetchone()[0]
@@ -70,6 +71,7 @@ def test_refund_above_threshold_queues(world_copy: Path) -> None:
     result = issue_refund_logic(SHOPPER_1, 4455, 240.0, "wrong item")
     assert result["ok"] is True
     assert result["status"] == "queued_for_approval"
+    assert result["policy_ids"] == ["cw-refunds"]
     conn = sqlite3.connect(world_copy)
     try:
         # Queued means no money moved: the order is untouched.

@@ -315,6 +315,7 @@ def issue_refund_logic(
                 "refund_id": refund_id,
                 "order_id": order_id,
                 "amount_usd": amount_usd,
+                "policy_ids": ["cw-refunds"],
                 "note": (
                     f"amount is above the ${threshold} auto-approval threshold; "
                     f"a human support agent will review it"
@@ -335,6 +336,7 @@ def issue_refund_logic(
             "refund_id": refund_id,
             "order_id": order_id,
             "amount_usd": amount_usd,
+            "policy_ids": ["cw-refunds"],
             "note": (
                 f"refund goes back to the original payment method in "
                 f"{facts['refund_processing_days_min']} to "
