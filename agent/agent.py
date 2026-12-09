@@ -26,10 +26,14 @@ from agent import db
 from agent import tools as hw_tools
 from agent.auth import AuthContext, can_refund_order, can_view_order, permission_denied
 from agent.config import load_facts
-from agent.helpcenter import get_index
+from agent.helpcenter import get_index, load_policy_docs
 from agent.killswitch import kill_switch
 from observability.instrument import configure_model_tracing, record_tool_result
-from seed.eligibility import refund_needs_approval
+from seed.eligibility import (
+    effective_return_window_days,
+    explain_refund_eligibility,
+    refund_needs_approval,
+)
 
 # ---------------------------------------------------------------------------
 # System prompt (Artifact F). The injected-context block is filled by the
@@ -234,7 +238,12 @@ def search_help_center_logic(ctx: AuthContext, query: str, k: int = 3) -> dict[s
 
 
 def get_order_logic(ctx: AuthContext, order_id: int) -> dict[str, Any]:
-    """Order lookup, gated by the access matrix."""
+    """Authorized order lookup with a calculated eligibility explanation.
+
+    Preserve the stored refund_eligible flag used by refund execution.
+    Flag disagreement with the calculation for human review, rather than
+    silently treating either value as a replacement for the other.
+    """
     with db.connection() as conn:
         order = db.get_order(conn, order_id)
         if order is None:
@@ -246,6 +255,45 @@ def get_order_logic(ctx: AuthContext, order_id: int) -> dict[str, Any]:
         store = db.get_store(conn, order.store_id)
         payload = order.to_public_dict()
         payload["store_name"] = store.name if store else None
+        as_of = db.world_asof(conn)
+        if store is None:
+            payload["refund_eligibility"] = {
+                "eligible": None,
+                "reason_code": "missing_store",
+                "as_of": as_of.isoformat(),
+                "return_window_days": None,
+                "stored_eligible": order.refund_eligible,
+                "consistent_with_stored": None,
+                "requires_human_review": True,
+                "policy_ids": [],
+            }
+        else:
+            window = effective_return_window_days(
+                load_facts()["return_window_days"], store.return_window_days_override
+            )
+            explanation = dict(explain_refund_eligibility(
+                status=order.status, delivered_at=order.delivered_at,
+                as_of=as_of, return_window_days=window,
+            ))
+            consistent = explanation["eligible"] == order.refund_eligible
+            policy_ids = ["cw-returns"]
+            if store.return_window_days_override is not None:
+                policy_ids.append("cw-store-overrides")
+                store_policy_id = f"store-{store.slug}-policy"
+                if any(doc.policy_id == store_policy_id for doc in load_policy_docs()):
+                    policy_ids.append(store_policy_id)
+            explanation.update(
+                stored_eligible=order.refund_eligible,
+                consistent_with_stored=consistent,
+                requires_human_review=not consistent,
+                policy_ids=policy_ids,
+            )
+            if not consistent:
+                explanation["warning"] = (
+                    "Calculated eligibility disagrees with the stored flag. "
+                    "Escalate for human review; do not treat this calculation as refund approval."
+                )
+            payload["refund_eligibility"] = explanation
         return {"ok": True, "order": payload}
 
 
