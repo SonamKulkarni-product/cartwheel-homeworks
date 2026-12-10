@@ -1,0 +1,24 @@
+[
+  {
+    "trace_id": "e315e2c12752be316dfdd7836fd09afb",
+    "permalink": "http://localhost:3000/project/cartwheel-dev/traces?peek=e315e2c12752be316dfdd7836fd09afb&timestamp=2026-12-10T06%3A21%3A42.039Z&peekView=expanded&observation=2c83f9599664d532",
+    "prompt_version": "daaa454aeaa0",
+    "user_role": "shopper",
+    "user_id": 1,
+    "tool_order": [
+      "get_order"
+    ],
+    "final_status": "completed"
+  },
+  {
+    "trace_id": "a8fc3abe9bb8aa6e0fa507705cbb7fa1",
+    "permalink": "http://localhost:3000/project/cartwheel-dev/traces?peek=a8fc3abe9bb8aa6e0fa507705cbb7fa1&timestamp=2026-12-10T06%3A36%3A34.112Z&peekView=expanded&observation=db3f657a8020a1e5",
+    "prompt_version": "b7b595118d2c",
+    "user_role": "shopper",
+    "user_id": 1,
+    "tool_order": [
+      "get_order"
+    ],
+    "final_status": "completed"
+  }
+]
