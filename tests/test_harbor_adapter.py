@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tomllib
 from pathlib import Path
 
@@ -25,6 +26,14 @@ def test_provider_key_follows_the_selected_model() -> None:
 def test_export_preserves_cartwheel_formats_and_builds_harbor_task(
     tmp_path: Path, monkeypatch
 ) -> None:
+    permission_requests = []
+    original_chmod = Path.chmod
+
+    def record_chmod(path, mode, **kwargs):
+        permission_requests.append((path, mode))
+        return original_chmod(path, mode, **kwargs)
+
+    monkeypatch.setattr(Path, "chmod", record_chmod)
     state = tmp_path / "state"
     judges = state / "judges"
     judges.mkdir(parents=True)
@@ -82,7 +91,16 @@ def test_export_preserves_cartwheel_formats_and_builds_harbor_task(
     assert "--- Trace to evaluate ---" in rubric
     assert '"critique": "string", "result": "string"' in rubric
     assert "judge_trace_text" in rubric
-    assert (output / "e-101" / "tests" / "test.sh").stat().st_mode & 0o111
+    script = output / "e-101" / "tests" / "test.sh"
+    # Export builds in a staging directory before publishing the final task.
+    script_permissions = [
+        mode for path, mode in permission_requests
+        if path.parts[-3:] == ("e-101", "tests", "test.sh")
+    ]
+    assert script_permissions == [0o755]
+    # Windows chmod cannot set Unix executable bits; verify those on POSIX.
+    if os.name == "posix":
+        assert script.stat().st_mode & 0o111
     assert "harbor-rewardkit==0.2.1" in (
         output / "e-101" / "tests" / "test.sh"
     ).read_text()
